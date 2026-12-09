@@ -156,7 +156,10 @@ const allowed = new Set(RAFFLE_PRIZES.map((p) => p.gold));
 let tt = Date.now();
 for (let i = 0; i < 300; i++) { tt += 2000; const r = gold.enterRaffle(db, frank, tt); spent += RAFFLE_COST; won += r.prize; prizeOk &&= allowed.has(r.prize); }
 check('every raffle prize is one of the table\'s, the ticket costs what it says, and the balance follows exactly', prizeOk && walletOf(frank).gold === 100000 - spent + won, `${won} won for ${spent}`);
-check('the raffle pays back less than it takes (a Gold sink)', won < spent);
+// The sink is a property of the prize table, not of one run: 300 random draws pay back more than they take
+// about 1 run in 100, so the check uses the table's average payout per ticket.
+const averagePrize = RAFFLE_PRIZES.reduce((sum, p) => sum + p.gold * p.chance, 0);
+check('the raffle pays back less than it takes (a Gold sink)', averagePrize < RAFFLE_COST, `${averagePrize.toFixed(2)} back per ${RAFFLE_COST} ticket`);
 check('tickets cannot be bought faster than one a second (429)', (() => { try { gold.enterRaffle(db, frank, tt + 100); return false; } catch (e) { return e.status === 429; } })());
 const poorRaffle = accountOf((await signup('Gus'), 'Gus'));
 check('with less than a ticket\'s price the raffle refuses (409) and nothing moves', (() => { try { gold.enterRaffle(db, poorRaffle, Date.now()); return false; } catch (e) { return e.code === 'not_enough_gold' && walletOf(poorRaffle).gold === 0; } })());
