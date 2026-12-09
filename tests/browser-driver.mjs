@@ -21,6 +21,29 @@ export const findBrowser = () => CANDIDATES.find((p) => fs.existsSync(p));
 
 let nextPort = 9300 + Math.floor(Math.random() * 400);
 
+// Start a headless browser and wait for its first page. A cold start on a busy CI runner can take well over 20 s,
+// so this waits up to 60 s, and a start that still fails (a stuck process, a port already taken) gets one retry on a new port.
+async function launch(exe, args) {
+  for (let attempt = 1; ; attempt++) {
+    const port = nextPort++;
+    const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'vv-browser-'));
+    const proc = spawn(exe, ['--headless=new', `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, ...args], { stdio: 'ignore' });
+    let target;
+    for (let i = 0; i < 120 && !target && proc.exitCode === null; i++) {
+      await sleep(500);
+      try {
+        target = (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).find((t) => t.type === 'page');
+      } catch {
+        /* not up yet */
+      }
+    }
+    if (target) return { proc, profile, target };
+    proc.kill();
+    fs.rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
+    if (attempt >= 2) throw new Error('the browser did not start');
+  }
+}
+
 // Each page gets its own temporary profile and debugging port, so it never touches (or hands off to)
 // a browser you already have open.
 // `userAgent`: browse as an ordinary browser (headless Chrome names itself, and the server rightly does not count its visits as human).
@@ -31,29 +54,13 @@ let nextPort = 9300 + Math.floor(Math.random() * 400);
 export async function openPage(url, { width = 1200, height = 800, mobile = false, userAgent = null, webgl = true, gpu = false, uncapped = false } = {}) {
   const exe = findBrowser();
   if (!exe) throw new Error('no browser found (set BROWSER_PATH)');
-  const port = nextPort++;
-  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'vv-browser-'));
   const gl = gpu ? ['--ignore-gpu-blocklist', '--enable-gpu'] : ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'];
   if (uncapped) gl.push('--disable-frame-rate-limit', '--disable-gpu-vsync');
-  const proc = spawn(exe, [
-    '--headless=new', `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, '--no-first-run', '--disable-extensions',
+  const { proc, profile, target } = await launch(exe, [
+    '--no-first-run', '--disable-extensions',
     ...(webgl ? gl : ['--disable-webgl', '--disable-3d-apis']),
     `--window-size=${width},${height}`, 'about:blank',
-  ], { stdio: 'ignore' });
-
-  let target;
-  for (let i = 0; i < 40 && !target; i++) {
-    await sleep(500);
-    try {
-      target = (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).find((t) => t.type === 'page');
-    } catch {
-      /* not up yet */
-    }
-  }
-  if (!target) {
-    proc.kill();
-    throw new Error('the browser did not start');
-  }
+  ]);
   const ws = new WebSocket(target.webSocketDebuggerUrl, { perMessageDeflate: false, maxPayload: 1 << 28 });
   await new Promise((r) => ws.on('open', r));
 
