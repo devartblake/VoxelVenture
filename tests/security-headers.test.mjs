@@ -32,6 +32,7 @@ for (const [file, snip, game, api, play] of [
   check(`${file}: HSTS for a year with subdomains`, /Strict-Transport-Security\s+"max-age=31536000; includeSubDomains"/.test(sec));
   check(`${file}: nosniff, framing by the site only, a referrer policy and a permissions policy`, /X-Content-Type-Options\s+"nosniff"/.test(sec) && /X-Frame-Options\s+"SAMEORIGIN"/.test(sec) && /Referrer-Policy\s+"/.test(sec) && /Permissions-Policy\s+"/.test(sec));
   for (const site of [game, api, play]) check(`${file}: ${site} imports the security headers (${snip})`, new RegExp(String.raw`^\s*import ${snip}\s*$`, 'm').test(b[site] ?? ''));
+  check(`${file}: ${game} answers 404 to Server Action calls (the game has none; scanners send them)`, /@server_action header Next-Action \*\n\s*handle @server_action \{\n\s*respond 404/.test(b[game] ?? ''));
   check(`${file}: the CSP is not set here (the web app owns it, it needs a nonce)`, !/Content-Security-Policy/.test(text.replace(/^\s*#.*$/gm, '')));
 }
 
@@ -39,6 +40,15 @@ for (const [file, snip, game, api, play] of [
 const declared = (file) => [...fs.readFileSync(path.join(root, file), 'utf8').matchAll(/^\((\w+)\) \{/gm)].map((m) => m[1]);
 const prodSnippets = declared('deploy/Caddyfile'), stagingSnippets = declared('deploy/Caddyfile.staging');
 check('no snippet name is declared in both Caddyfiles (they are loaded into one config)', prodSnippets.length > 0 && stagingSnippets.length > 0 && !prodSnippets.some((n) => stagingSnippets.includes(n)), `${prodSnippets} / ${stagingSnippets}`);
+
+// the Caddy rule above would break a Server Action, so the web app must have none ('use server' anywhere in apps/web or lib)
+const filesWithUseServer = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
+  const p = path.join(dir, e.name);
+  if (e.isDirectory()) return e.name === 'node_modules' || e.name.startsWith('.') ? [] : filesWithUseServer(p);
+  return /\.(m?js|jsx|tsx?)$/.test(e.name) && /^\s*['"]use server['"]/m.test(fs.readFileSync(p, 'utf8')) ? [path.relative(root, p)] : [];
+});
+const actions = [...filesWithUseServer(path.join(root, 'apps/web')), ...filesWithUseServer(path.join(root, 'lib'))];
+check('no Server Actions in the web app (Caddy blocks the Next-Action header; remove that rule before adding one)', actions.length === 0, actions.join(', '));
 
 // ---- the policy the web app builds (lib/security/csp.js, applied by apps/web/proxy.js)
 const { buildCsp, cspHeaderName, cspSources } = await imp('security/csp.js');

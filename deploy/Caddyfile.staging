@@ -33,6 +33,13 @@ staging.voxelventure.app {
 	}
 	# the admin pages sign in against staging's own API (its own accounts, its own ADMIN_TOKEN); the presence status is read through it
 	# (GET /admin/presence), never from here
+	# The game has no Server Actions, so no real visitor sends a Next-Action header. Scanners do (since the React2Shell advisory,
+	# CVE-2025-55182), and Next.js 16 answers such a POST to an unknown path with an "Expected RSC response, got text/plain" 500 that lands
+	# in the logs and Sentry. Remove this if the game ever gets Server Actions.
+	@server_action header Next-Action *
+	handle @server_action {
+		respond 404
+	}
 	handle /mp-status {
 		respond 404
 	}
